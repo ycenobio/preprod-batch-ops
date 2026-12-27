@@ -1,0 +1,10 @@
+[Unit]
+Description=Run Pre-Production Batch Pipeline Every 30 Minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=30min
+Unit=preprod-batch.service
+
+[Install]
+WantedBy=timers.target

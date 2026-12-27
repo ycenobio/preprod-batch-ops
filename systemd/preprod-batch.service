@@ -1,0 +1,8 @@
+[Unit]
+Description=Pre-Production Batch Pipeline (batchctl)
+After=network-online.target mnt-preprod\x2dnas.mount
+
+[Service]
+Type=oneshot
+User=yovanny
+ExecStart=/usr/local/bin/batchctl run
