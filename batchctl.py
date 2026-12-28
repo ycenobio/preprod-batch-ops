@@ -7,7 +7,8 @@ from datetime import datetime, timezone
 import sys as _sys
 from pathlib import Path
 _sys.path.append('/usr/local/lib')
-from batchctl_telemetry import emit_nas_alert
+from batchctl_telemetry import emit_nas_alert, emit_nas_recovery
+import os as _os
 
 BASE_DIR = Path("/opt/preprod-batch")
 DB_PATH = BASE_DIR / "batch_ops.db"
@@ -21,6 +22,49 @@ JOBS = [
     ("JOB-03-LOAD-DB", "Upsert Pre-Prod Datastore", "JOB-02-VALIDATE"),
     ("JOB-04-SIGNOFF", "Environment Readiness Sign-Off", "JOB-03-LOAD-DB"),
 ]
+
+ITSM_DB = Path("/home/yovanny/projects/itil-cab/itsm_cab.db")
+
+def check_nas_health(run_id: str, job_id: str = "PREFLIGHT-WATCHDOG") -> bool:
+    probe_file = NAS_LOGS / ".nas_health_probe"
+    try:
+        if not NAS_LOGS.exists() or not _os.access(NAS_LOGS, _os.W_OK):
+            raise OSError(13, "NAS directory missing or not writable", str(NAS_LOGS))
+        probe_file.write_text(utc_now(), encoding="utf-8")
+        probe_file.unlink(missing_ok=True)
+        return True
+    except OSError as exc:
+        emit_nas_alert(
+            run_id=run_id,
+            job_id=job_id,
+            nas_path=str(NAS_LOGS),
+            error_code=f"WATCHDOG_ERRNO_{exc.errno or 'EIO'}",
+            detail=f"Pre-flight NAS health check failed: {exc.strerror}",
+            severity="CRITICAL",
+        )
+        return False
+
+def resolve_open_nas_incidents(run_id: str, job_id: str) -> list[str]:
+    if not ITSM_DB.exists():
+        return []
+    conn = sqlite3.connect(ITSM_DB)
+    cur = conn.cursor()
+    cur.execute("""
+        SELECT incident_id FROM incidents
+        WHERE status = 'OPEN' AND TRIM(source_rule, '"') = 'BATCH_NAS_FAILURE'
+    """)
+    rows = [r[0] for r in cur.fetchall()]
+    if rows:
+        cur.execute("""
+            UPDATE incidents
+            SET status = 'RESOLVED',
+                resolved_at = CURRENT_TIMESTAMP,
+                summary = summary || ' [AUTO-RESOLVED via ' || ? || ' rerun of ' || ? || ']'
+            WHERE status = 'OPEN' AND TRIM(source_rule, '"') = 'BATCH_NAS_FAILURE'
+        """, (run_id, job_id))
+        conn.commit()
+    conn.close()
+    return rows
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -135,6 +179,10 @@ def get_latest_run_id(conn: sqlite3.Connection) -> str | None:
     return row[0] if row else None
 
 def run_pipeline(conn: sqlite3.Connection, run_id: str) -> int:
+    if not check_nas_health(run_id):
+        conn.execute("UPDATE batch_runs SET status='FAILED_HOLD' WHERE run_id=?", (run_id,))
+        conn.commit()
+        return 1
     blocked = False
     for job_id, job_name, dep in JOBS:
         row = conn.execute("SELECT status FROM job_executions WHERE run_id=? AND job_id=?", (run_id, job_id)).fetchone()
@@ -201,6 +249,17 @@ def cmd_rerun(conn: sqlite3.Connection, job_id: str) -> int:
     )
     conn.commit()
     rc = run_pipeline(conn, run_id)
+    if rc == 0:
+        closed_ids = resolve_open_nas_incidents(run_id, job_id)
+        if closed_ids:
+            emit_nas_recovery(
+                run_id=run_id,
+                job_id=job_id,
+                nas_path=str(NAS_LOGS),
+                resolved_incidents=closed_ids,
+                detail=f"Batch {run_id} recovered via {job_id} rerun; auto-closed {', '.join(closed_ids)}",
+            )
+            print(f"[+] Auto-resolved ITIL incidents: {', '.join(closed_ids)}")
     cmd_status(conn, run_id)
     return rc
 
