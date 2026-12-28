@@ -4,7 +4,10 @@ import sqlite3
 import sys
 import time
 from datetime import datetime, timezone
+import sys as _sys
 from pathlib import Path
+_sys.path.append('/usr/local/lib')
+from batchctl_telemetry import emit_nas_alert
 
 BASE_DIR = Path("/opt/preprod-batch")
 DB_PATH = BASE_DIR / "batch_ops.db"
@@ -48,13 +51,40 @@ def init_db() -> sqlite3.Connection:
     conn.commit()
     return conn
 
-def log_job(log_path: Path, level: str, msg: str) -> None:
+def log_job(log_path: Path, level: str, msg: str, run_id: str = "UNKNOWN", job_id: str = "UNKNOWN") -> None:
     line = f"[{utc_now()}] [{level}] {msg}\n"
-    with log_path.open("a", encoding="utf-8") as fh:
-        fh.write(line)
+    try:
+        if not NAS_LOGS.exists():
+            raise OSError(2, "NAS mount path unavailable", str(NAS_LOGS))
+        with log_path.open("a", encoding="utf-8") as fh:
+            fh.write(line)
+    except OSError as exc:
+        emit_nas_alert(
+            run_id=run_id,
+            job_id=job_id,
+            nas_path=str(log_path),
+            error_code=f"NAS_IO_ERRNO_{exc.errno or 'ESTALE'}",
+            detail=f"NAS write failure ({exc.strerror}): {msg}",
+            severity="CRITICAL",
+        )
+        raise
 
 def execute_single_job(job_id: str, run_id: str, log_path: Path) -> tuple[bool, int]:
-    log_job(log_path, "INFO", f"Starting {job_id} for {run_id}")
+    try:
+        if FAULT_FLAG.exists() and FAULT_FLAG.read_text(encoding="utf-8").startswith("NAS:"):
+            reason = FAULT_FLAG.read_text(encoding="utf-8").split(":", 1)[1].strip()
+            emit_nas_alert(
+                run_id=run_id,
+                job_id=job_id,
+                nas_path=str(NAS_LOGS),
+                error_code="ESTALE_MOUNT_TIMEOUT",
+                detail=f"Simulated NAS fault during {job_id}: {reason}",
+                severity="CRITICAL",
+            )
+            return False, 16
+        log_job(log_path, "INFO", f"Starting {job_id} for {run_id}", run_id=run_id, job_id=job_id)
+    except OSError:
+        return False, 16
     time.sleep(0.3)
     feed_file = BASE_DIR / "staging_feed.json"
 
@@ -215,7 +245,11 @@ def main() -> int:
             FAULT_FLAG.unlink(missing_ok=True)
             print("[+] Fault flag cleared.")
             return 0
-        msg = " ".join(args[1:]) if len(args) > 1 else "Aerospike/DB auth token expired (RC=12)"
+        if len(args) >= 2 and args[1] == "nas":
+            reason = " ".join(args[2:]) if len(args) > 2 else "Stale NFS/SMB file handle on /mnt/preprod-nas/logs (RC=16)"
+            msg = f"NAS: {reason}"
+        else:
+            msg = " ".join(args[1:]) if len(args) > 1 else "Aerospike/DB auth token expired (RC=12)"
         FAULT_FLAG.write_text(msg, encoding="utf-8")
         print(f"[!] Armed fault injection: {msg}")
         return 0
