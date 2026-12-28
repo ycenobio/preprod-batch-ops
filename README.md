@@ -47,3 +47,7 @@ JOB-02-VALIDATE    ENDED_OK           0     2026-12-28T05:43:53Z
 JOB-03-LOAD-DB     ENDED_OK           0     2026-12-28T05:43:53Z   
 JOB-04-SIGNOFF     ENDED_OK           0     2026-12-28T05:43:54Z   
 ```
+
+## Sprint 16: Pre-Flight NAS Watchdog & Closed-Loop Incident Resolution
+- **Pre-Flight Watchdog (`check_nas_health()`):** Probes `/mnt/preprod-nas/logs` writability before executing any batch pipeline, failing fast with `WATCHDOG_ERRNO_*` over `UDP/5514` if storage is degraded.
+- **Closed-Loop Recovery (`resolve_open_nas_incidents()` + `emit_nas_recovery()`):** When `batchctl rerun <JOB_ID>` succeeds (`COMPLETED_OK`), open `BATCH_NAS_FAILURE` incidents in `itsm_cab.db` are automatically marked `RESOLVED` and a `BATCHCTL_NAS_RECOVERED` event stamps **Section 3: Automated Resolution Closure** onto the active `L2_ESC_*.md` report on `dc1`.
