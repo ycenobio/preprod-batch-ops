@@ -5,4 +5,4 @@ After=network-online.target mnt-preprod\x2dnas.mount
 [Service]
 Type=oneshot
 User=yovanny
-ExecStart=/usr/local/bin/batchctl run
+ExecStart=/usr/local/bin/batchctl run --scheduled

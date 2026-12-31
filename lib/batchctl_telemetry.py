@@ -62,3 +62,26 @@ def emit_nas_recovery(
         "severity": "INFO",
         "detail": detail,
     })
+
+def emit_sla_breach(
+    run_id: str,
+    job_id: str,
+    duration_ms: int,
+    sla_target_ms: int,
+    detail: str,
+    severity: str = "MEDIUM",
+) -> None:
+    _send_event({
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "app": "preprod-batch-ops",
+        "event_type": "BATCHCTL_SLA_BREACH",
+        "host": socket.gethostname(),
+        "src_ip": get_local_ip(),
+        "username": "batchctl_svc",
+        "run_id": run_id,
+        "job_id": job_id,
+        "duration_ms": duration_ms,
+        "sla_target_ms": sla_target_ms,
+        "severity": severity,
+        "detail": detail,
+    })
