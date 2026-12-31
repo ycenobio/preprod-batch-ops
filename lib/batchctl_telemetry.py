@@ -73,7 +73,7 @@ def emit_sla_breach(
 ) -> None:
     _send_event({
         "timestamp": datetime.now(timezone.utc).isoformat(),
-        "app": "preprod-batch-ops",
+        "app": "preprod_batch_ops",
         "event_type": "BATCHCTL_SLA_BREACH",
         "host": socket.gethostname(),
         "src_ip": get_local_ip(),
